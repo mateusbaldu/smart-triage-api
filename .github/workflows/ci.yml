@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv and Python 3.11
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: uv sync --frozen --all-groups
+
+      - name: Lint with Ruff
+        run: uv run ruff check .
+
+      - name: Check formatting with Ruff
+        run: uv run ruff format --check .
+
+      - name: Start Docker Compose stack
+        run: docker compose up -d --build --wait
+
+      - name: Run tests with coverage
+        env:
+          API_KEY: dev-secret-api-key
+          DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5433/smart_triage
+          REDIS_URL: redis://localhost:6379/0
+          LLM_PROVIDER: mock
+          S3_BUCKET_NAME: smart-triage-audit
+          S3_ENDPOINT_URL: http://localhost:9000
+          S3_REGION: us-east-1
+          AWS_ACCESS_KEY_ID: minioadmin
+          AWS_SECRET_ACCESS_KEY: minioadmin
+          ALERT_PROVIDER: slack
+        run: uv run pytest
+
+      - name: Smoke test API container
+        run: curl --fail --silent --show-error http://localhost:8000/health
+
+      - name: Dump Docker Compose logs on failure
+        if: failure()
+        run: docker compose logs --no-color
+
+      - name: Tear down Docker Compose stack
+        if: always()
+        run: docker compose down -v
