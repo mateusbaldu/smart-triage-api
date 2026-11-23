@@ -53,7 +53,7 @@ async def test_check_redis_connection_success() -> None:
     mock_client.ping = AsyncMock(return_value=True)
     mock_client.aclose = AsyncMock()
 
-    with patch("app.api.v1.health.redis.from_url", return_value=mock_client):
+    with patch("app.services.redis_service.redis.from_url", return_value=mock_client):
         result = await check_redis_connection("redis://localhost:6379/0")
 
     assert result is True
@@ -66,7 +66,7 @@ async def test_check_redis_connection_failure() -> None:
     mock_client.ping = AsyncMock(side_effect=ConnectionError("redis unreachable"))
     mock_client.aclose = AsyncMock()
 
-    with patch("app.api.v1.health.redis.from_url", return_value=mock_client):
+    with patch("app.services.redis_service.redis.from_url", return_value=mock_client):
         result = await check_redis_connection("redis://localhost:6379/0")
 
     assert result is False
