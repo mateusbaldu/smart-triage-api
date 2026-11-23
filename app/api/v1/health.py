@@ -1,13 +1,13 @@
 import asyncio
 from typing import Annotated, Literal
 
-import redis.asyncio as redis
 from fastapi import APIRouter, Depends, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings, get_settings
 from app.database import check_database_connection, get_db
+from app.services.redis_service import check_redis_connection
 
 router = APIRouter(tags=["Health"])
 
@@ -24,16 +24,6 @@ class HealthResponse(BaseModel):
     status: Literal["ok", "degraded"] = Field(description="Overall health status of the service.")
     environment: str = Field(description="Active deployment environment.")
     services: ServicesHealth = Field(description="Health status of each dependency.")
-
-
-async def check_redis_connection(redis_url: str) -> bool:
-    client = redis.from_url(redis_url, socket_connect_timeout=2.0, socket_timeout=2.0)
-    try:
-        return bool(await client.ping())
-    except Exception:
-        return False
-    finally:
-        await client.aclose()
 
 
 @router.get("/health", response_model=HealthResponse)
