@@ -214,6 +214,11 @@ async def test_openai_compatible_provider_success_with_custom_ollama_url_and_def
     assert ollama_result.classification.urgency is TicketUrgency.CRITICAL
     assert str(captured_requests[0].url) == "http://localhost:11434/v1/chat/completions"
     assert "authorization" not in captured_requests[0].headers
+    strict_schema = captured_requests[0].read().decode("utf-8")
+    assert (
+        '"additionalProperties":false' in strict_schema
+        or '"additionalProperties": false' in strict_schema
+    )
 
     assert openai_result.llm_model == "gpt-4o-mini"
     assert str(captured_requests[1].url) == f"{DEFAULT_OPENAI_BASE_URL}/chat/completions"

@@ -65,6 +65,13 @@ def build_manual_triage_classification() -> LLMClassification:
     )
 
 
+def build_strict_json_schema() -> dict[str, Any]:
+    schema = LLMClassification.model_json_schema()
+    schema["additionalProperties"] = False
+    schema["required"] = list(schema.get("properties", {}).keys())
+    return schema
+
+
 class BaseLLMProvider(ABC):
     @property
     @abstractmethod
@@ -169,7 +176,7 @@ class OpenAICompatibleLLMProvider(BaseLLMProvider):
                 "json_schema": {
                     "name": "llm_classification",
                     "strict": True,
-                    "schema": LLMClassification.model_json_schema(),
+                    "schema": build_strict_json_schema(),
                 },
             },
         }
