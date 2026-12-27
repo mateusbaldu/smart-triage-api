@@ -1,4 +1,6 @@
 ARCHITECTURE.md
+AGENTS.md
+.agents/
 
 .env
 .env.*
