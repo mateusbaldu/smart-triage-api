@@ -1,8 +1,12 @@
 from functools import lru_cache
-from typing import Literal
+from typing import Literal, Self
+from urllib.parse import urlparse
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+LOCAL_S3_HOSTS = frozenset({"localhost", "127.0.0.1", "0.0.0.0", "::1", "minio"})
+DEV_S3_CREDENTIALS = frozenset({"minioadmin"})
 
 
 class Settings(BaseSettings):
@@ -42,6 +46,35 @@ class Settings(BaseSettings):
     alert_webhook_url: str = ""
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
+
+    @model_validator(mode="after")
+    def validate_s3_settings(self) -> Self:
+        if not self.s3_bucket_name.strip():
+            raise ValueError("S3_BUCKET_NAME must not be empty.")
+
+        access_key = self.aws_access_key_id.strip()
+        secret_key = self.aws_secret_access_key.strip()
+        if bool(access_key) != bool(secret_key):
+            raise ValueError(
+                "AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY must both be set or both be empty."
+            )
+
+        if self.environment == "production":
+            endpoint_url = self.s3_endpoint_url.strip()
+            if endpoint_url:
+                parsed = urlparse(endpoint_url)
+                hostname = (parsed.hostname or "").lower()
+                if hostname in LOCAL_S3_HOSTS or hostname.endswith(".local"):
+                    raise ValueError(
+                        "S3_ENDPOINT_URL cannot point to a local or MinIO host in production."
+                    )
+                if parsed.scheme != "https":
+                    raise ValueError("S3_ENDPOINT_URL must use https in production.")
+
+            if access_key.lower() in DEV_S3_CREDENTIALS or secret_key.lower() in DEV_S3_CREDENTIALS:
+                raise ValueError("Development S3 credentials cannot be used in production.")
+
+        return self
 
     @property
     def use_null_pool(self) -> bool:
