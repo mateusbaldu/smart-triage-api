@@ -12,47 +12,6 @@ An intelligent B2B ticket ingestion, classification, and routing microservice bu
 
 SmartTriage API receives B2B support tickets, leads, and incoming webhooks, protects against duplicates and traffic bursts using **Redis**, classifies messages with **provider-agnostic Generative AI** using **Structured Outputs** (Pydantic v2), persists transactional data and latency metrics in **PostgreSQL**, archives raw audit payloads in **S3-compatible object storage** (AWS S3 / MinIO), and dispatches real-time alerts for `HIGH` and `CRITICAL` incidents across **Slack (Block Kit)**, **Discord**, or **Telegram**.
 
-### Architecture
-
-```mermaid
-flowchart TD
-    Client["B2B Client / Webhook"] -->|"POST /api/v1/triage"| APIGW["AWS API Gateway (HTTP API)"]
-    APIGW --> Lambda["AWS Lambda (FastAPI + Mangum)"]
-
-    subgraph Protection["Protection & Idempotency"]
-        Lambda -->|"1. X-API-Key & Rate Limit (30 req/min)"| Redis[("Redis 7")]
-        Lambda -->|"2. Atomic Lock (SET NX EX 60)"| Redis
-    end
-
-    subgraph AI["Provider-Agnostic LLM Layer"]
-        Lambda -->|"3. BaseLLMProvider + Pydantic Schema"| Factory{"LLM Factory (LLM_PROVIDER)"}
-        Factory -->|"gemini"| Gemini["Google Gemini (gemini-2.5-flash)"]
-        Factory -->|"openai_compatible"| OpenAI["OpenAI / Groq / DeepSeek / OpenRouter / Ollama"]
-        Factory -->|"anthropic"| Anthropic["Anthropic Claude"]
-        Factory -->|"mock"| Mock["Mock Provider (Offline / CI)"]
-    end
-
-    subgraph Persistence["Persistence & Parallel Side Effects"]
-        Lambda -->|"4. Persist Ticket + Classification + Latency"| Postgres[("PostgreSQL 16")]
-        Lambda -->|"5. asyncio.gather before HTTP 201"| SideEffects["Post-Classification Tasks"]
-        SideEffects -->|"5a. Audit JSON (boto3)"| S3[("AWS S3 / MinIO")]
-        SideEffects -->|"5b. Rich Alert (if HIGH or CRITICAL)"| Alerts["Slack / Discord / Telegram"]
-    end
-
-    Lambda -->|"6. Update delivery status & cache 24h in Redis"| Response["HTTP 201 Created"]
-```
-
-### Key Engineering Decisions
-
-- **`asyncio.gather()` before HTTP `201` (instead of `BackgroundTasks`):** AWS Lambda freezes the execution environment immediately after returning the response. Running S3 audit uploads and alert webhooks in parallel before responding guarantees execution and lets the service persist accurate `s3_audit_key` and `webhook_delivered` flags. Failures after retries degrade gracefully without aborting ticket creation.
-- **Atomic Redis Idempotency & Security:** Locks are acquired atomically via `SET idemp:{key} "PROCESSING" NX EX 60` (`409 Conflict` for concurrent duplicates; `200 OK` + `X-Idempotency-Hit: true` from a 24h cache once completed). Business routes enforce constant-time `X-API-Key` validation (`secrets.compare_digest`) and a Redis-backed rate limit (`30 req/min`, returning `429 Too Many Requests` with `Retry-After`).
-- **Provider-Agnostic LLM & Fallback Modes:** `app/services/llm_service.py` applies Strategy + Factory (`BaseLLMProvider`, `get_llm_provider()`) supporting `gemini`, `openai_compatible`, `anthropic`, and `mock`. Every response is validated against `LLMClassification`, recording `llm_model` and `llm_latency_ms`. On LLM failure, the Redis lock is released and `LLM_FALLBACK_MODE` controls recovery:
-  - `error` (default): returns `503 Service Unavailable` with `Retry-After: 15`.
-  - `manual_triage`: persists `status="PENDING_MANUAL_TRIAGE"` with deterministic fallback values (`urgency="HIGH"`, `category="OTHER"`, `sentiment="NEUTRAL"`, `confidence_score=0.0`, `suggested_team="Manual Triage"`), runs S3 + alert side effects, caches for 24h, and returns `201 Created`.
-- **S3 / MinIO Parity & Fail-Fast Config:** Always uses `boto3` via `asyncio.to_thread` with no environment branching inside the storage service. Audit keys follow `{hash4}/audit/YYYY/MM/DD/{ticket_id}.json` (4-char SHA-256 hex prefix to avoid hot partitioning). `app/config.py` enforces fail-fast validation blocking empty buckets, partial AWS credentials, and local/non-HTTPS endpoints or `minioadmin` credentials when `ENVIRONMENT=production`.
-- **Single-Snapshot Analytical SQL:** `GET /api/v1/tickets` uses `COUNT(id) OVER()` for consistent paginated totals in a single query (with fallback count only for empty pages when `offset > 0`). `GET /api/v1/metrics` computes totals, average latency, alert delivery rate, and breakdowns in a single PostgreSQL `GROUP BY GROUPING SETS` query.
-- **Serverless Connection Lifecycle:** Uses SQLAlchemy `NullPool` (enabled via `DB_USE_NULL_POOL=true` or automatically in `test`/`production`) and per-request `redis.asyncio` dependency injection to avoid closed event-loop errors across Lambda warm starts.
-
 ### Tech Stack
 
 - **Language & Framework:** Python 3.11+, FastAPI, Pydantic v2, Pydantic Settings, Mangum (AWS Lambda ASGI)
@@ -247,47 +206,6 @@ Um microsserviço inteligente de ingestão, classificação e roteamento de cham
 ### Visão Geral
 
 O SmartTriage API recebe chamados de suporte B2B, leads e webhooks de entrada, protege contra duplicidades e picos de tráfego com **Redis**, classifica mensagens com **IA Generativa agnóstica a provedor** utilizando **Structured Outputs** (Pydantic v2), persiste dados transacionais e métricas de latência no **PostgreSQL**, arquiva payloads brutos para auditoria em **Object Storage compatível com S3** (AWS S3 / MinIO) e dispara alertas em tempo real para incidentes `HIGH` e `CRITICAL` via **Slack (Block Kit)**, **Discord** ou **Telegram**.
-
-### Arquitetura
-
-```mermaid
-flowchart TD
-    Client["Cliente B2B / Webhook"] -->|"POST /api/v1/triage"| APIGW["AWS API Gateway (HTTP API)"]
-    APIGW --> Lambda["AWS Lambda (FastAPI + Mangum)"]
-
-    subgraph Protection["Proteção e Idempotência"]
-        Lambda -->|"1. X-API-Key e Rate Limit (30 req/min)"| Redis[("Redis 7")]
-        Lambda -->|"2. Lock Atômico (SET NX EX 60)"| Redis
-    end
-
-    subgraph AI["Camada LLM Agnóstica"]
-        Lambda -->|"3. BaseLLMProvider + Schema Pydantic"| Factory{"LLM Factory (LLM_PROVIDER)"}
-        Factory -->|"gemini"| Gemini["Google Gemini (gemini-2.5-flash)"]
-        Factory -->|"openai_compatible"| OpenAI["OpenAI / Groq / DeepSeek / OpenRouter / Ollama"]
-        Factory -->|"anthropic"| Anthropic["Anthropic Claude"]
-        Factory -->|"mock"| Mock["Mock Provider (Offline / CI)"]
-    end
-
-    subgraph Persistence["Persistência e Efeitos Colaterais"]
-        Lambda -->|"4. Salva Ticket + Classificação + Latência"| Postgres[("PostgreSQL 16")]
-        Lambda -->|"5. asyncio.gather antes do HTTP 201"| SideEffects["Tarefas Pós-Classificação"]
-        SideEffects -->|"5a. Auditoria JSON (boto3)"| S3[("AWS S3 / MinIO")]
-        SideEffects -->|"5b. Alerta Rich Card (se HIGH ou CRITICAL)"| Alerts["Slack / Discord / Telegram"]
-    end
-
-    Lambda -->|"6. Atualiza entrega e cacheia 24h no Redis"| Response["HTTP 201 Created"]
-```
-
-### Principais Decisões de Engenharia
-
-- **`asyncio.gather()` antes do HTTP `201` (em vez de `BackgroundTasks`):** no AWS Lambda a CPU é congelada assim que a resposta HTTP é enviada. Executar upload no S3 e disparo de webhook em paralelo antes da resposta garante execução confiável e registro exato de `s3_audit_key` e `webhook_delivered`. Falhas após os retries degradam graciosamente sem abortar o `201 Created`.
-- **Idempotência Atômica e Segurança no Redis:** lock atômico `SET idemp:{key} "PROCESSING" NX EX 60` (`409 Conflict` para chamadas concorrentes; `200 OK` + `X-Idempotency-Hit: true` do cache de 24h após conclusão). As rotas de negócio validam `X-API-Key` em tempo constante (`secrets.compare_digest`) e aplicam rate limit no Redis (`30 req/min`, retornando `429 Too Many Requests` com `Retry-After`).
-- **LLM Agnóstica e Modos de Fallback:** `app/services/llm_service.py` usa Strategy + Factory (`BaseLLMProvider`, `get_llm_provider()`) suportando `gemini`, `openai_compatible`, `anthropic` e `mock`. Toda saída é validada com `LLMClassification`, registrando `llm_model` e `llm_latency_ms`. Em falha da LLM, o lock do Redis é liberado e `LLM_FALLBACK_MODE` define o comportamento:
-  - `error` (padrão): retorna `503 Service Unavailable` com `Retry-After: 15`.
-  - `manual_triage`: persiste `status="PENDING_MANUAL_TRIAGE"` com contingência tipada (`urgency="HIGH"`, `category="OTHER"`, `sentiment="NEUTRAL"`, `confidence_score=0.0`, `suggested_team="Manual Triage"`), executa S3 + alerta Slack, cacheia por 24h e retorna `201 Created`.
-- **Paridade S3 / MinIO e Validação *Fail-Fast*:** sempre usa `boto3` via `asyncio.to_thread` sem `if environment == "production"` no serviço S3. As chaves seguem `{hash4}/audit/YYYY/MM/DD/{ticket_id}.json` (prefixo SHA-256 hex de 4 chars para evitar *hot partitioning*). `app/config.py` bloqueia bucket vazio, credenciais parciais e, em produção, endpoints locais/não-HTTPS ou credenciais `minioadmin`.
-- **SQL Analítico em Snapshot Único:** `GET /api/v1/tickets` usa `COUNT(id) OVER()` para retornar itens e total na mesma query (com fallback de contagem apenas em página vazia com `offset > 0`). `GET /api/v1/metrics` agrega totais, latência média, taxa de entrega de alertas e quebras por urgência/categoria em uma única query PostgreSQL com `GROUP BY GROUPING SETS`.
-- **Ciclo de Vida Serverless:** usa `NullPool` no SQLAlchemy (via `DB_USE_NULL_POOL=true` ou automaticamente em `test`/`production`) e injeção por requisição para `redis.asyncio`, evitando erros de event loop fechado em *warm starts* da Lambda.
 
 ### Stack Tecnológica
 
