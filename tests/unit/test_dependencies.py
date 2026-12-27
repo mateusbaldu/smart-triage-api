@@ -1,13 +1,23 @@
 from collections.abc import AsyncGenerator
 from typing import Annotated
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import Depends, FastAPI, HTTPException
 from httpx import ASGITransport, AsyncClient
+from hypothesis import given
+from hypothesis import strategies as st
 
 from app.config import Settings, get_settings
-from app.dependencies import enforce_rate_limit, get_redis_service, verify_api_key
+from app.dependencies import (
+    enforce_rate_limit,
+    get_alert_provider_factory,
+    get_llm_provider_factory,
+    get_redis_service,
+    get_s3_audit_service_factory,
+    require_idempotency_key,
+    verify_api_key,
+)
 from app.services.redis_service import RATE_LIMIT_WINDOW_SECONDS, RedisService
 
 
@@ -101,3 +111,92 @@ async def test_protected_route_with_enforce_rate_limit_dependency() -> None:
     assert allowed.json() == {"api_key": "valid-key"}
     assert throttled.status_code == 429
     assert throttled.headers["retry-after"] == str(RATE_LIMIT_WINDOW_SECONDS)
+
+
+def test_require_idempotency_key_strips_valid_header() -> None:
+    assert require_idempotency_key("  evt_20261227_001  ") == "evt_20261227_001"
+
+
+@pytest.mark.parametrize(
+    "raw_key",
+    ["   ", "\t", "evt\n123", "evt\r123", "evt\x00123", "evt\x7f123"],
+)
+def test_require_idempotency_key_rejects_blank_or_control_chars(raw_key: str) -> None:
+    with pytest.raises(HTTPException) as exc_info:
+        require_idempotency_key(raw_key)
+
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail == "Invalid or blank Idempotency-Key header"
+
+
+@given(
+    st.text(
+        alphabet=st.characters(min_codepoint=32, max_codepoint=126),
+        min_size=1,
+        max_size=255,
+    )
+)
+def test_require_idempotency_key_property_printable_ascii(raw_key: str) -> None:
+    if raw_key.strip():
+        assert require_idempotency_key(raw_key) == raw_key.strip()
+    else:
+        with pytest.raises(HTTPException) as exc_info:
+            require_idempotency_key(raw_key)
+        assert exc_info.value.status_code == 400
+
+
+@given(
+    prefix=st.text(
+        alphabet=st.characters(min_codepoint=32, max_codepoint=126),
+        max_size=20,
+    ),
+    ctrl=st.one_of(
+        st.characters(min_codepoint=0, max_codepoint=31),
+        st.just("\x7f"),
+    ),
+    suffix=st.text(
+        alphabet=st.characters(min_codepoint=32, max_codepoint=126),
+        max_size=20,
+    ),
+)
+def test_require_idempotency_key_property_rejects_control_chars(
+    prefix: str,
+    ctrl: str,
+    suffix: str,
+) -> None:
+    with pytest.raises(HTTPException) as exc_info:
+        require_idempotency_key(f"{prefix}{ctrl}{suffix}")
+    assert exc_info.value.status_code == 400
+
+
+def test_get_llm_provider_factory_invokes_lazily() -> None:
+    settings = Settings(_env_file=None, llm_provider="mock")
+    sentinel = MagicMock()
+
+    with patch("app.dependencies.get_llm_provider", return_value=sentinel) as mock_get:
+        factory = get_llm_provider_factory(settings)
+        mock_get.assert_not_called()
+        assert factory() is sentinel
+        mock_get.assert_called_once_with(settings)
+
+
+def test_get_s3_audit_service_factory_invokes_lazily() -> None:
+    settings = Settings(_env_file=None)
+    sentinel = MagicMock()
+
+    with patch("app.dependencies.get_s3_audit_service", return_value=sentinel) as mock_get:
+        factory = get_s3_audit_service_factory(settings)
+        mock_get.assert_not_called()
+        assert factory() is sentinel
+        mock_get.assert_called_once_with(settings)
+
+
+def test_get_alert_provider_factory_invokes_lazily() -> None:
+    settings = Settings(_env_file=None, alert_provider="slack")
+    sentinel = MagicMock()
+
+    with patch("app.dependencies.get_alert_provider", return_value=sentinel) as mock_get:
+        factory = get_alert_provider_factory(settings)
+        mock_get.assert_not_called()
+        assert factory() is sentinel
+        mock_get.assert_called_once_with(settings)

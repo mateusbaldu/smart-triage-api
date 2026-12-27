@@ -2,6 +2,7 @@ from fastapi import FastAPI
 from mangum import Mangum
 
 from app.api.v1.health import router as health_router
+from app.api.v1.triage import router as triage_router
 from app.config import get_settings
 
 
@@ -12,6 +13,7 @@ def create_app() -> FastAPI:
         version=settings.app_version,
     )
     application.include_router(health_router)
+    application.include_router(triage_router)
     return application
 
 
