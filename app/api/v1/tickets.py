@@ -20,6 +20,7 @@ router = APIRouter(prefix="/api/v1", tags=["Tickets"])
 
 DEFAULT_TICKETS_LIMIT = 20
 MAX_TICKETS_LIMIT = 100
+MAX_TICKETS_OFFSET = 100_000
 
 
 def build_ticket_filters(
@@ -47,9 +48,9 @@ def build_tickets_list_query(
     *,
     limit: int,
     offset: int,
-) -> Select[Ticket]:
+) -> Select[Ticket, int]:
     return (
-        select(Ticket)
+        select(Ticket, func.count(Ticket.id).over().label("total_count"))
         .where(*filters)
         .order_by(Ticket.created_at.desc(), Ticket.id.desc())
         .limit(limit)
@@ -88,20 +89,29 @@ async def list_tickets(
         int,
         Query(
             ge=0,
+            le=MAX_TICKETS_OFFSET,
             description="Number of tickets to skip.",
         ),
     ] = 0,
 ) -> TicketListResponse:
     """List persisted tickets with optional filtering and pagination."""
     filters = build_ticket_filters(urgency=urgency, category=category, status=status)
-    count_stmt = build_tickets_count_query(filters)
     list_stmt = build_tickets_list_query(filters, limit=limit, offset=offset)
 
-    total = int((await db.execute(count_stmt)).scalar_one())
-    tickets = (await db.execute(list_stmt)).scalars().all()
+    rows = (await db.execute(list_stmt)).all()
+    if rows:
+        items = [TicketResponse.from_orm_model(ticket) for ticket, _ in rows]
+        total = int(rows[0][1])
+    else:
+        items = []
+        total = (
+            0
+            if offset == 0
+            else int((await db.execute(build_tickets_count_query(filters))).scalar_one())
+        )
 
     return TicketListResponse(
-        items=[TicketResponse.from_orm_model(ticket) for ticket in tickets],
+        items=items,
         total=total,
         limit=limit,
         offset=offset,

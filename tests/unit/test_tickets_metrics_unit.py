@@ -3,6 +3,7 @@ import uuid
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
 from decimal import Decimal
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -14,16 +15,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.metrics import (
     ELIGIBLE_ALERT_URGENCIES,
-    build_category_breakdown_query,
-    build_group_counts,
-    build_metrics_summary_query,
-    build_urgency_breakdown_query,
+    build_metrics_query,
+    build_metrics_response,
     compute_avg_latency_ms,
     compute_webhook_delivery_rate,
 )
 from app.api.v1.tickets import (
     DEFAULT_TICKETS_LIMIT,
     MAX_TICKETS_LIMIT,
+    MAX_TICKETS_OFFSET,
     build_ticket_filters,
     build_tickets_count_query,
     build_tickets_list_query,
@@ -79,6 +79,29 @@ def _make_ticket(
         webhook_delivered=webhook_delivered,
         s3_audit_key=s3_audit_key,
         created_at=created_at or datetime(2026, 12, 27, 15, 0, 0, tzinfo=UTC),
+    )
+
+
+def _make_metrics_row(
+    *,
+    urgency_grouping: int,
+    category_grouping: int,
+    urgency: TicketUrgency | None = None,
+    category: TicketCategory | None = None,
+    ticket_count: int = 0,
+    avg_llm_latency_ms: Decimal | float | int | None = None,
+    eligible_alert_tickets: int = 0,
+    delivered_alert_tickets: int = 0,
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        urgency_grouping=urgency_grouping,
+        category_grouping=category_grouping,
+        urgency=urgency,
+        category=category,
+        ticket_count=ticket_count,
+        avg_llm_latency_ms=avg_llm_latency_ms,
+        eligible_alert_tickets=eligible_alert_tickets,
+        delivered_alert_tickets=delivered_alert_tickets,
     )
 
 
@@ -140,6 +163,7 @@ def test_build_tickets_queries_compile_expected_clauses() -> None:
     assert "tickets.category =" in count_sql
 
     list_sql = _compile_pg_sql(build_tickets_list_query(filters, limit=15, offset=5))
+    assert "count(tickets.id) OVER () AS total_count" in list_sql
     assert "WHERE tickets.urgency =" in list_sql
     assert "ORDER BY tickets.created_at DESC, tickets.id DESC" in list_sql
     assert "LIMIT" in list_sql
@@ -149,22 +173,19 @@ def test_build_tickets_queries_compile_expected_clauses() -> None:
     assert "WHERE" not in unfiltered_count_sql
 
 
-def test_build_metrics_queries_compile_expected_clauses() -> None:
+def test_build_metrics_query_compiles_single_snapshot_grouping_sets() -> None:
     assert set(ELIGIBLE_ALERT_URGENCIES) == {TicketUrgency.HIGH, TicketUrgency.CRITICAL}
 
-    summary_sql = _compile_pg_sql(build_metrics_summary_query())
-    assert "count(tickets.id) AS total_tickets" in summary_sql
-    assert "avg(tickets.llm_latency_ms) AS avg_llm_latency_ms" in summary_sql
-    assert "FILTER (WHERE tickets.urgency IN" in summary_sql
-    assert "tickets.webhook_delivered IS true" in summary_sql
-    assert "AS eligible_alert_tickets" in summary_sql
-    assert "AS delivered_alert_tickets" in summary_sql
-
-    urgency_sql = _compile_pg_sql(build_urgency_breakdown_query())
-    assert "GROUP BY tickets.urgency" in urgency_sql
-
-    category_sql = _compile_pg_sql(build_category_breakdown_query())
-    assert "GROUP BY tickets.category" in category_sql
+    metrics_sql = _compile_pg_sql(build_metrics_query())
+    assert "grouping(tickets.urgency) AS urgency_grouping" in metrics_sql
+    assert "grouping(tickets.category) AS category_grouping" in metrics_sql
+    assert "GROUP BY GROUPING SETS((), (tickets.urgency), (tickets.category))" in metrics_sql
+    assert "FILTER (WHERE tickets.urgency IN" in metrics_sql
+    assert "tickets.webhook_delivered IS true" in metrics_sql
+    assert "AS ticket_count" in metrics_sql
+    assert "AS avg_llm_latency_ms" in metrics_sql
+    assert "AS eligible_alert_tickets" in metrics_sql
+    assert "AS delivered_alert_tickets" in metrics_sql
 
 
 @pytest.mark.parametrize(
@@ -199,15 +220,76 @@ def test_compute_webhook_delivery_rate(delivered: int, eligible: int, expected: 
     assert compute_webhook_delivery_rate(delivered, eligible) == expected
 
 
-def test_build_group_counts_maps_enum_and_string_keys() -> None:
-    assert build_group_counts([]) == {}
-    assert build_group_counts(
+def test_build_metrics_response_handles_empty_zero_and_populated_rows() -> None:
+    empty_response = build_metrics_response([])
+    assert empty_response.model_dump() == {
+        "total_tickets": 0,
+        "by_urgency": {},
+        "by_category": {},
+        "avg_llm_latency_ms": 0.0,
+        "webhook_delivery_rate": 0.0,
+    }
+
+    zero_summary = build_metrics_response(
+        [_make_metrics_row(urgency_grouping=1, category_grouping=1)]
+    )
+    assert zero_summary.model_dump() == {
+        "total_tickets": 0,
+        "by_urgency": {},
+        "by_category": {},
+        "avg_llm_latency_ms": 0.0,
+        "webhook_delivery_rate": 0.0,
+    }
+
+    populated = build_metrics_response(
         [
-            (TicketUrgency.CRITICAL, 2),
-            (TicketUrgency.HIGH, 5),
+            _make_metrics_row(
+                urgency_grouping=1,
+                category_grouping=1,
+                ticket_count=6,
+                avg_llm_latency_ms=Decimal("612.345"),
+                eligible_alert_tickets=4,
+                delivered_alert_tickets=3,
+            ),
+            _make_metrics_row(
+                urgency_grouping=0,
+                category_grouping=1,
+                urgency=TicketUrgency.CRITICAL,
+                ticket_count=2,
+            ),
+            _make_metrics_row(
+                urgency_grouping=0,
+                category_grouping=1,
+                urgency=TicketUrgency.HIGH,
+                ticket_count=2,
+            ),
+            _make_metrics_row(
+                urgency_grouping=0,
+                category_grouping=1,
+                urgency=TicketUrgency.LOW,
+                ticket_count=2,
+            ),
+            _make_metrics_row(
+                urgency_grouping=1,
+                category_grouping=0,
+                category=TicketCategory.TECHNICAL_SUPPORT,
+                ticket_count=4,
+            ),
+            _make_metrics_row(
+                urgency_grouping=1,
+                category_grouping=0,
+                category=TicketCategory.BILLING,
+                ticket_count=2,
+            ),
         ]
-    ) == {"CRITICAL": 2, "HIGH": 5}
-    assert build_group_counts([("BILLING", 3)]) == {"BILLING": 3}
+    )
+    assert populated.model_dump() == {
+        "total_tickets": 6,
+        "by_urgency": {"CRITICAL": 2, "HIGH": 2, "LOW": 2},
+        "by_category": {"TECHNICAL_SUPPORT": 4, "BILLING": 2},
+        "avg_llm_latency_ms": 612.35,
+        "webhook_delivery_rate": 0.75,
+    }
 
 
 @given(
@@ -241,7 +323,7 @@ def test_compute_avg_latency_ms_property(raw_avg: float | int | None) -> None:
     assert math.isfinite(value)
 
 
-async def test_list_tickets_endpoint_returns_paginated_payload(
+async def test_list_tickets_endpoint_returns_paginated_payload_in_single_query(
     async_client: AsyncClient,
 ) -> None:
     ticket = _make_ticket(
@@ -249,15 +331,11 @@ async def test_list_tickets_endpoint_returns_paginated_payload(
         category=TicketCategory.TECHNICAL_SUPPORT,
         status=TicketStatus.CLASSIFIED,
     )
-    count_result = MagicMock()
-    count_result.scalar_one = MagicMock(return_value=1)
-    list_scalars = MagicMock()
-    list_scalars.all = MagicMock(return_value=[ticket])
     list_result = MagicMock()
-    list_result.scalars = MagicMock(return_value=list_scalars)
+    list_result.all = MagicMock(return_value=[(ticket, 12)])
 
     db_session = AsyncMock(spec=AsyncSession)
-    db_session.execute = AsyncMock(side_effect=[count_result, list_result])
+    db_session.execute = AsyncMock(return_value=list_result)
     redis_service = _make_redis_mock()
     settings = Settings(_env_file=None, api_key=VALID_API_KEY)
 
@@ -279,27 +357,23 @@ async def test_list_tickets_endpoint_returns_paginated_payload(
 
     assert response.status_code == 200
     body = response.json()
-    assert body["total"] == 1
+    assert body["total"] == 12
     assert body["limit"] == 10
     assert body["offset"] == 0
     assert len(body["items"]) == 1
     assert body["items"][0]["id"] == str(ticket.id)
     assert body["items"][0]["classification"]["urgency"] == "CRITICAL"
-    assert db_session.execute.await_count == 2
+    assert db_session.execute.await_count == 1
 
 
-async def test_list_tickets_endpoint_empty_result_and_default_pagination(
+async def test_list_tickets_endpoint_empty_first_page_uses_single_query(
     async_client: AsyncClient,
 ) -> None:
-    count_result = MagicMock()
-    count_result.scalar_one = MagicMock(return_value=0)
-    list_scalars = MagicMock()
-    list_scalars.all = MagicMock(return_value=[])
     list_result = MagicMock()
-    list_result.scalars = MagicMock(return_value=list_scalars)
+    list_result.all = MagicMock(return_value=[])
 
     db_session = AsyncMock(spec=AsyncSession)
-    db_session.execute = AsyncMock(side_effect=[count_result, list_result])
+    db_session.execute = AsyncMock(return_value=list_result)
     redis_service = _make_redis_mock()
     settings = Settings(_env_file=None, api_key=VALID_API_KEY)
 
@@ -319,6 +393,40 @@ async def test_list_tickets_endpoint_empty_result_and_default_pagination(
         "limit": DEFAULT_TICKETS_LIMIT,
         "offset": 0,
     }
+    assert db_session.execute.await_count == 1
+
+
+async def test_list_tickets_endpoint_empty_past_end_page_queries_fallback_count(
+    async_client: AsyncClient,
+) -> None:
+    list_result = MagicMock()
+    list_result.all = MagicMock(return_value=[])
+    count_result = MagicMock()
+    count_result.scalar_one = MagicMock(return_value=6)
+
+    db_session = AsyncMock(spec=AsyncSession)
+    db_session.execute = AsyncMock(side_effect=[list_result, count_result])
+    redis_service = _make_redis_mock()
+    settings = Settings(_env_file=None, api_key=VALID_API_KEY)
+
+    _install_overrides(settings=settings, db_session=db_session, redis_service=redis_service)
+    try:
+        response = await async_client.get(
+            "/api/v1/tickets",
+            headers={"X-API-Key": VALID_API_KEY},
+            params={"limit": 10, "offset": 20},
+        )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "items": [],
+        "total": 6,
+        "limit": 10,
+        "offset": 20,
+    }
+    assert db_session.execute.await_count == 2
 
 
 @pytest.mark.parametrize(
@@ -330,6 +438,8 @@ async def test_list_tickets_endpoint_empty_result_and_default_pagination(
         {"limit": 0},
         {"limit": MAX_TICKETS_LIMIT + 1},
         {"offset": -1},
+        {"offset": MAX_TICKETS_OFFSET + 1},
+        {"offset": 2**63},
     ],
 )
 async def test_list_tickets_endpoint_rejects_invalid_query_params(
@@ -354,35 +464,55 @@ async def test_list_tickets_endpoint_rejects_invalid_query_params(
     db_session.execute.assert_not_awaited()
 
 
-async def test_get_metrics_endpoint_returns_aggregated_payload(
+async def test_get_metrics_endpoint_returns_aggregated_payload_in_single_query(
     async_client: AsyncClient,
 ) -> None:
-    summary_row = MagicMock()
-    summary_row.total_tickets = 6
-    summary_row.avg_llm_latency_ms = Decimal("612.345")
-    summary_row.eligible_alert_tickets = 4
-    summary_row.delivered_alert_tickets = 3
-
-    summary_result = MagicMock()
-    summary_result.one = MagicMock(return_value=summary_row)
-    urgency_result = MagicMock()
-    urgency_result.all = MagicMock(
+    metrics_result = MagicMock()
+    metrics_result.all = MagicMock(
         return_value=[
-            (TicketUrgency.CRITICAL, 2),
-            (TicketUrgency.HIGH, 2),
-            (TicketUrgency.LOW, 2),
-        ]
-    )
-    category_result = MagicMock()
-    category_result.all = MagicMock(
-        return_value=[
-            (TicketCategory.TECHNICAL_SUPPORT, 4),
-            (TicketCategory.BILLING, 2),
+            _make_metrics_row(
+                urgency_grouping=1,
+                category_grouping=1,
+                ticket_count=6,
+                avg_llm_latency_ms=Decimal("612.345"),
+                eligible_alert_tickets=4,
+                delivered_alert_tickets=3,
+            ),
+            _make_metrics_row(
+                urgency_grouping=0,
+                category_grouping=1,
+                urgency=TicketUrgency.CRITICAL,
+                ticket_count=2,
+            ),
+            _make_metrics_row(
+                urgency_grouping=0,
+                category_grouping=1,
+                urgency=TicketUrgency.HIGH,
+                ticket_count=2,
+            ),
+            _make_metrics_row(
+                urgency_grouping=0,
+                category_grouping=1,
+                urgency=TicketUrgency.LOW,
+                ticket_count=2,
+            ),
+            _make_metrics_row(
+                urgency_grouping=1,
+                category_grouping=0,
+                category=TicketCategory.TECHNICAL_SUPPORT,
+                ticket_count=4,
+            ),
+            _make_metrics_row(
+                urgency_grouping=1,
+                category_grouping=0,
+                category=TicketCategory.BILLING,
+                ticket_count=2,
+            ),
         ]
     )
 
     db_session = AsyncMock(spec=AsyncSession)
-    db_session.execute = AsyncMock(side_effect=[summary_result, urgency_result, category_result])
+    db_session.execute = AsyncMock(return_value=metrics_result)
     redis_service = _make_redis_mock()
     settings = Settings(_env_file=None, api_key=VALID_API_KEY)
 
@@ -403,27 +533,19 @@ async def test_get_metrics_endpoint_returns_aggregated_payload(
         "avg_llm_latency_ms": 612.35,
         "webhook_delivery_rate": 0.75,
     }
-    assert db_session.execute.await_count == 3
+    assert db_session.execute.await_count == 1
 
 
 async def test_get_metrics_endpoint_handles_empty_database(
     async_client: AsyncClient,
 ) -> None:
-    summary_row = MagicMock()
-    summary_row.total_tickets = 0
-    summary_row.avg_llm_latency_ms = None
-    summary_row.eligible_alert_tickets = 0
-    summary_row.delivered_alert_tickets = 0
-
-    summary_result = MagicMock()
-    summary_result.one = MagicMock(return_value=summary_row)
-    urgency_result = MagicMock()
-    urgency_result.all = MagicMock(return_value=[])
-    category_result = MagicMock()
-    category_result.all = MagicMock(return_value=[])
+    metrics_result = MagicMock()
+    metrics_result.all = MagicMock(
+        return_value=[_make_metrics_row(urgency_grouping=1, category_grouping=1)]
+    )
 
     db_session = AsyncMock(spec=AsyncSession)
-    db_session.execute = AsyncMock(side_effect=[summary_result, urgency_result, category_result])
+    db_session.execute = AsyncMock(return_value=metrics_result)
     redis_service = _make_redis_mock()
     settings = Settings(_env_file=None, api_key=VALID_API_KEY)
 
@@ -444,6 +566,7 @@ async def test_get_metrics_endpoint_handles_empty_database(
         "avg_llm_latency_ms": 0.0,
         "webhook_delivery_rate": 0.0,
     }
+    assert db_session.execute.await_count == 1
 
 
 @pytest.mark.parametrize("path", ["/api/v1/tickets", "/api/v1/metrics"])

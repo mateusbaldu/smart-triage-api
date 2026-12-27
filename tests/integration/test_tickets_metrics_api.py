@@ -3,7 +3,9 @@ import uuid
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
+import pytest
 from httpx import AsyncClient
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -347,7 +349,12 @@ async def test_metrics_returns_zero_delivery_rate_when_no_eligible_tickets(
 
 async def test_analytics_endpoints_enforce_real_auth_and_rate_limit(
     async_client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(
+        "app.services.redis_service.time",
+        SimpleNamespace(time=lambda: 1_700_000_000.0),
+    )
     async with _isolated_analytics_env(rate_limit_per_minute=2) as (settings, _session):
         headers = {"X-API-Key": settings.api_key}
 
