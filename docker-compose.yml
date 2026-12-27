@@ -94,6 +94,7 @@ services:
       AWS_SECRET_ACCESS_KEY: minioadmin
       LLM_PROVIDER: mock
       ALERT_PROVIDER: slack
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
     depends_on:
       postgres:
         condition: service_healthy
