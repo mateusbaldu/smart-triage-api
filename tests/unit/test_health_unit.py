@@ -1,12 +1,16 @@
+from collections.abc import AsyncGenerator
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
 from httpx import AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.pool import NullPool
 
-from app.api.v1.health import check_redis_connection
 from app.config import Settings, get_settings
 from app.database import check_database_connection, create_db_engine, get_db
+from app.dependencies import get_redis_service
 from app.main import app
+from app.services.redis_service import RedisService, check_redis_connection
 
 
 def test_create_db_engine_pool_strategy() -> None:
@@ -73,91 +77,51 @@ async def test_check_redis_connection_failure() -> None:
     mock_client.aclose.assert_awaited_once()
 
 
-async def test_health_endpoint_ok(async_client: AsyncClient) -> None:
-    mock_session = AsyncMock()
+@pytest.mark.parametrize(
+    ("postgres_ok", "redis_ok", "expected_code", "expected_status"),
+    [
+        (True, True, 200, "ok"),
+        (False, True, 503, "degraded"),
+        (True, False, 503, "degraded"),
+    ],
+)
+async def test_health_endpoint_statuses(
+    async_client: AsyncClient,
+    postgres_ok: bool,
+    redis_ok: bool,
+    expected_code: int,
+    expected_status: str,
+) -> None:
+    mock_session = AsyncMock(spec=AsyncSession)
+    mock_redis_service = AsyncMock(spec=RedisService)
+    mock_redis_service.ping = AsyncMock(return_value=redis_ok)
 
-    async def override_get_db():
+    async def override_get_db() -> AsyncGenerator[AsyncSession, None]:
         yield mock_session
 
+    async def override_get_redis_service() -> AsyncGenerator[RedisService, None]:
+        yield mock_redis_service
+
     app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_redis_service] = override_get_redis_service
     app.dependency_overrides[get_settings] = lambda: Settings(_env_file=None, environment="test")
 
     try:
-        with (
-            patch("app.api.v1.health.check_database_connection", new=AsyncMock(return_value=True)),
-            patch("app.api.v1.health.check_redis_connection", new=AsyncMock(return_value=True)),
+        with patch(
+            "app.api.v1.health.check_database_connection",
+            new=AsyncMock(return_value=postgres_ok),
         ):
             response = await async_client.get("/health")
     finally:
         app.dependency_overrides.clear()
 
-    assert response.status_code == 200
+    assert response.status_code == expected_code
     assert response.json() == {
-        "status": "ok",
+        "status": expected_status,
         "environment": "test",
         "services": {
             "api": "up",
-            "postgres": "up",
-            "redis": "up",
-        },
-    }
-
-
-async def test_health_endpoint_degraded_when_postgres_down(async_client: AsyncClient) -> None:
-    mock_session = AsyncMock()
-
-    async def override_get_db():
-        yield mock_session
-
-    app.dependency_overrides[get_db] = override_get_db
-    app.dependency_overrides[get_settings] = lambda: Settings(_env_file=None, environment="test")
-
-    try:
-        with (
-            patch("app.api.v1.health.check_database_connection", new=AsyncMock(return_value=False)),
-            patch("app.api.v1.health.check_redis_connection", new=AsyncMock(return_value=True)),
-        ):
-            response = await async_client.get("/health")
-    finally:
-        app.dependency_overrides.clear()
-
-    assert response.status_code == 503
-    assert response.json() == {
-        "status": "degraded",
-        "environment": "test",
-        "services": {
-            "api": "up",
-            "postgres": "down",
-            "redis": "up",
-        },
-    }
-
-
-async def test_health_endpoint_degraded_when_redis_down(async_client: AsyncClient) -> None:
-    mock_session = AsyncMock()
-
-    async def override_get_db():
-        yield mock_session
-
-    app.dependency_overrides[get_db] = override_get_db
-    app.dependency_overrides[get_settings] = lambda: Settings(_env_file=None, environment="test")
-
-    try:
-        with (
-            patch("app.api.v1.health.check_database_connection", new=AsyncMock(return_value=True)),
-            patch("app.api.v1.health.check_redis_connection", new=AsyncMock(return_value=False)),
-        ):
-            response = await async_client.get("/health")
-    finally:
-        app.dependency_overrides.clear()
-
-    assert response.status_code == 503
-    assert response.json() == {
-        "status": "degraded",
-        "environment": "test",
-        "services": {
-            "api": "up",
-            "postgres": "up",
-            "redis": "down",
+            "postgres": "up" if postgres_ok else "down",
+            "redis": "up" if redis_ok else "down",
         },
     }

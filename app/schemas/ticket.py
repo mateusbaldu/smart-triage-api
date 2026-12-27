@@ -1,9 +1,14 @@
+from __future__ import annotations
+
 from datetime import datetime
 from enum import StrEnum
-from typing import Any, Self
+from typing import TYPE_CHECKING, Any, Self
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
+
+if TYPE_CHECKING:
+    from app.models.ticket import Ticket
 
 
 class TicketCategory(StrEnum):
@@ -130,7 +135,7 @@ class TicketResponse(BaseModel):
     created_at: datetime = Field(..., description="UTC timestamp when the ticket was created.")
 
     @classmethod
-    def from_orm_model(cls, ticket: Any) -> Self:
+    def from_orm_model(cls, ticket: Ticket) -> Self:
         return cls(
             id=ticket.id,
             idempotency_key=ticket.idempotency_key,

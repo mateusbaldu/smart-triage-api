@@ -32,13 +32,19 @@ services:
     ports:
       - "9000:9000"
       - "9001:9001"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9000/minio/health/live"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
 
   minio-init:
     build:
       context: .
       dockerfile: Dockerfile
     depends_on:
-      - minio
+      minio:
+        condition: service_healthy
     environment:
       S3_BUCKET_NAME: smart-triage-audit
       S3_ENDPOINT_URL: http://minio:9000

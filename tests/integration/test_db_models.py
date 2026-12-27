@@ -20,15 +20,15 @@ from app.schemas.ticket import (
 def build_ticket(idempotency_key: str) -> Ticket:
     return Ticket(
         idempotency_key=idempotency_key,
-        status=TicketStatus.CLASSIFIED.value,
+        status=TicketStatus.CLASSIFIED,
         source="support_form",
         sender="carlos.silva@empresa.com",
         subject="Sistema de faturamento fora do ar",
         message="Nao conseguimos emitir notas fiscais desde as 09h.",
         ticket_metadata={"company_id": "comp_98765", "plan": "enterprise"},
-        category=TicketCategory.TECHNICAL_SUPPORT.value,
-        urgency=TicketUrgency.CRITICAL.value,
-        sentiment=TicketSentiment.FRUSTRATED.value,
+        category=TicketCategory.TECHNICAL_SUPPORT,
+        urgency=TicketUrgency.CRITICAL,
+        sentiment=TicketSentiment.FRUSTRATED,
         summary="Cliente Enterprise sem emissao de NF-e.",
         suggested_team="Tier-3 Engineering",
         confidence_score=0.97,
@@ -61,6 +61,10 @@ async def test_ticket_insert_select_and_unique_idempotency_key() -> None:
 
             assert stored.id is not None
             assert stored.created_at is not None
+            assert stored.status is TicketStatus.CLASSIFIED
+            assert stored.category is TicketCategory.TECHNICAL_SUPPORT
+            assert stored.urgency is TicketUrgency.CRITICAL
+            assert stored.sentiment is TicketSentiment.FRUSTRATED
             assert stored.ticket_metadata == {"company_id": "comp_98765", "plan": "enterprise"}
             assert stored.action_items == ["Acionar plantao", "Checar logs de NF-e"]
             assert stored.webhook_delivered is False

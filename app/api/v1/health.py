@@ -7,7 +7,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings, get_settings
 from app.database import check_database_connection, get_db
-from app.services.redis_service import check_redis_connection
+from app.dependencies import get_redis_service
+from app.services.redis_service import RedisService
 
 router = APIRouter(tags=["Health"])
 
@@ -30,12 +31,13 @@ class HealthResponse(BaseModel):
 async def health_check(
     response: Response,
     db: Annotated[AsyncSession, Depends(get_db)],
+    redis_service: Annotated[RedisService, Depends(get_redis_service)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> HealthResponse:
     """Verify real connectivity to PostgreSQL and Redis dependencies."""
     postgres_ok, redis_ok = await asyncio.gather(
         check_database_connection(db),
-        check_redis_connection(settings.redis_url),
+        redis_service.ping(),
     )
 
     all_healthy = postgres_ok and redis_ok

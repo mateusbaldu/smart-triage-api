@@ -24,11 +24,12 @@ class Settings(BaseSettings):
 
     redis_url: str = "redis://localhost:6379/0"
 
-    llm_provider: Literal["gemini", "openai_compatible", "mock"] = "mock"
+    llm_provider: Literal["gemini", "openai_compatible", "anthropic", "mock"] = "gemini"
     llm_model: str = "gemini-2.5-flash"
     llm_api_key: str = ""
     llm_base_url: str = ""
     llm_timeout_seconds: float = Field(default=15.0, gt=0.0)
+    llm_max_retries: int = Field(default=1, ge=0, le=5)
     llm_fallback_mode: Literal["error", "manual_triage"] = "error"
 
     s3_bucket_name: str = "smart-triage-audit"

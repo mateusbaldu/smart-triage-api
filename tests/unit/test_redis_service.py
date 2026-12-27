@@ -140,6 +140,25 @@ async def test_claim_idempotency_in_progress_does_not_release_or_allow_complete(
     mock_client.delete.assert_not_awaited()
 
 
+async def test_acquire_idempotency_lock_returns_expected_tuples() -> None:
+    mock_client = AsyncMock()
+    mock_client.eval = AsyncMock(
+        side_effect=[
+            [1, ""],
+            [0, IDEMPOTENCY_PROCESSING_SENTINEL],
+            [0, '{"id":"cached-1"}'],
+        ]
+    )
+    service = RedisService(client=mock_client)
+
+    assert await service.acquire_idempotency_lock("evt-a") == (True, None)
+    assert await service.acquire_idempotency_lock("evt-a") == (
+        False,
+        IDEMPOTENCY_PROCESSING_SENTINEL,
+    )
+    assert await service.acquire_idempotency_lock("evt-a") == (False, '{"id":"cached-1"}')
+
+
 async def test_claim_idempotency_cached_returns_payload_without_release() -> None:
     mock_client = AsyncMock()
     mock_client.eval = AsyncMock(return_value=[0, '{"id":"cached-1"}'])

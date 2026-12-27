@@ -1,3 +1,5 @@
+from collections.abc import AsyncGenerator
+
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -15,7 +17,7 @@ async def test_health_endpoint_with_real_services(async_client: AsyncClient) -> 
         expire_on_commit=False,
     )
 
-    async def override_get_db():
+    async def override_get_db() -> AsyncGenerator[AsyncSession, None]:
         async with session_factory() as session:
             yield session
 
