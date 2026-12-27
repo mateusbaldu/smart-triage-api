@@ -2,11 +2,17 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Boolean, DateTime, Float, Integer, String, Text, func
+from sqlalchemy import Boolean, DateTime, Enum, Float, Integer, String, Text, func
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
+from app.schemas.ticket import (
+    TicketCategory,
+    TicketSentiment,
+    TicketStatus,
+    TicketUrgency,
+)
 
 
 class Ticket(Base):
@@ -23,8 +29,8 @@ class Ticket(Base):
         index=True,
         nullable=False,
     )
-    status: Mapped[str] = mapped_column(
-        String(50),
+    status: Mapped[TicketStatus] = mapped_column(
+        Enum(TicketStatus, native_enum=False, create_constraint=False, length=50),
         index=True,
         nullable=False,
     )
@@ -38,9 +44,20 @@ class Ticket(Base):
         nullable=False,
         default=dict,
     )
-    category: Mapped[str] = mapped_column(String(50), index=True, nullable=False)
-    urgency: Mapped[str] = mapped_column(String(20), index=True, nullable=False)
-    sentiment: Mapped[str] = mapped_column(String(20), nullable=False)
+    category: Mapped[TicketCategory] = mapped_column(
+        Enum(TicketCategory, native_enum=False, create_constraint=False, length=50),
+        index=True,
+        nullable=False,
+    )
+    urgency: Mapped[TicketUrgency] = mapped_column(
+        Enum(TicketUrgency, native_enum=False, create_constraint=False, length=20),
+        index=True,
+        nullable=False,
+    )
+    sentiment: Mapped[TicketSentiment] = mapped_column(
+        Enum(TicketSentiment, native_enum=False, create_constraint=False, length=20),
+        nullable=False,
+    )
     summary: Mapped[str] = mapped_column(Text, nullable=False)
     suggested_team: Mapped[str] = mapped_column(String(150), nullable=False)
     confidence_score: Mapped[float] = mapped_column(Float, nullable=False)
