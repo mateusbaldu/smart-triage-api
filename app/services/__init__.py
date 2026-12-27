@@ -1,4 +1,5 @@
 from app.services.llm_service import (
+    AnthropicLLMProvider,
     BaseLLMProvider,
     GeminiLLMProvider,
     LLMResult,
@@ -18,6 +19,7 @@ from app.services.redis_service import (
 )
 
 __all__ = [
+    "AnthropicLLMProvider",
     "BaseLLMProvider",
     "GeminiLLMProvider",
     "IdempotencyClaim",
