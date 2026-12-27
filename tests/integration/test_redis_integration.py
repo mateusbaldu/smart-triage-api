@@ -81,6 +81,26 @@ async def test_idempotency_auto_releases_lock_after_exception() -> None:
             await client.delete(f"idemp:{key}")
 
 
+async def test_acquire_idempotency_lock_lifecycle_against_real_redis() -> None:
+    settings = Settings(_env_file=None, environment="test")
+    key = f"test-lock-{uuid.uuid4().hex}"
+    payload = json.dumps({"ticket_id": "t-lock", "status": "CLASSIFIED"})
+
+    async with redis_client_context(settings.redis_url) as client:
+        service = RedisService(client=client)
+        try:
+            assert await service.acquire_idempotency_lock(key) == (True, None)
+            assert await service.acquire_idempotency_lock(key) == (False, "PROCESSING")
+
+            await service.save_idempotency_result(key, payload)
+            assert await service.acquire_idempotency_lock(key) == (False, payload)
+
+            await service.release_idempotency_lock(key)
+            assert await service.acquire_idempotency_lock(key) == (True, None)
+        finally:
+            await client.delete(f"idemp:{key}")
+
+
 async def test_rate_limit_enforces_threshold_sets_ttl_and_hides_raw_key() -> None:
     settings = Settings(_env_file=None, environment="test")
     raw_api_key = f"secret-key-{uuid.uuid4().hex}"

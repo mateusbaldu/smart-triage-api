@@ -1,3 +1,4 @@
+from collections.abc import AsyncGenerator
 from typing import Annotated
 from unittest.mock import AsyncMock, patch
 
@@ -80,7 +81,7 @@ async def test_protected_route_with_enforce_rate_limit_dependency() -> None:
     mock_redis_service = AsyncMock(spec=RedisService)
     mock_redis_service.check_rate_limit = AsyncMock(side_effect=[True, False])
 
-    async def override_redis_service():
+    async def override_redis_service() -> AsyncGenerator[RedisService, None]:
         yield mock_redis_service
 
     test_app.dependency_overrides[get_settings] = lambda: Settings(

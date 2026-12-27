@@ -60,6 +60,10 @@ class IdempotencyClaim:
     def is_cached(self) -> bool:
         return self.status is IdempotencyStatus.CACHED
 
+    @property
+    def is_completed(self) -> bool:
+        return self._completed
+
     async def complete(self, payload_json: str) -> None:
         if not self.is_acquired or self._service is None:
             raise RuntimeError("Cannot complete an idempotency claim that was not acquired.")
@@ -71,6 +75,10 @@ class IdempotencyClaim:
             return
         await self._service.release_idempotency_lock(self.key)
         self._completed = True
+
+    async def release_if_pending(self) -> None:
+        if self.is_acquired and not self.is_completed:
+            await self.release()
 
 
 def create_redis_client(
@@ -147,8 +155,7 @@ class RedisService:
         )
         return int(count) <= self._rate_limit_per_minute
 
-    @asynccontextmanager
-    async def claim_idempotency(self, key: str) -> AsyncGenerator[IdempotencyClaim, None]:
+    async def acquire_idempotency_lock(self, key: str) -> tuple[bool, str | None]:
         redis_key = self._idempotency_key(key)
         acquired_flag, existing_value = await self._client.eval(
             ATOMIC_CLAIM_IDEMPOTENCY_SCRIPT,
@@ -157,8 +164,15 @@ class RedisService:
             IDEMPOTENCY_PROCESSING_SENTINEL,
             str(self._lock_ttl_seconds),
         )
-
         if int(acquired_flag) == 1:
+            return True, None
+        return False, str(existing_value) if existing_value else None
+
+    @asynccontextmanager
+    async def claim_idempotency(self, key: str) -> AsyncGenerator[IdempotencyClaim, None]:
+        acquired, existing_value = await self.acquire_idempotency_lock(key)
+
+        if acquired:
             claim = IdempotencyClaim(
                 key=key,
                 status=IdempotencyStatus.ACQUIRED,
@@ -174,15 +188,14 @@ class RedisService:
             claim = IdempotencyClaim(
                 key=key,
                 status=IdempotencyStatus.CACHED,
-                cached_payload=str(existing_value),
+                cached_payload=existing_value,
                 _service=self,
             )
 
         try:
             yield claim
         finally:
-            if claim.is_acquired and not claim._completed:
-                await claim.release()
+            await claim.release_if_pending()
 
     async def save_idempotency_result(self, key: str, payload_json: str) -> None:
         await self._client.set(
