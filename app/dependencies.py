@@ -1,15 +1,18 @@
 import secrets
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from typing import Annotated
 
 from fastapi import Depends, Header, HTTPException, status
 
 from app.config import Settings, get_settings
+from app.services.llm_service import BaseLLMProvider, get_llm_provider
 from app.services.redis_service import (
     RATE_LIMIT_WINDOW_SECONDS,
     RedisService,
     redis_client_context,
 )
+from app.services.s3_service import S3AuditService, get_s3_audit_service
+from app.services.webhook_service import BaseAlertProvider, get_alert_provider
 
 
 async def get_redis_service(
@@ -46,3 +49,45 @@ async def enforce_rate_limit(
             headers={"Retry-After": str(RATE_LIMIT_WINDOW_SECONDS)},
         )
     return api_key
+
+
+def require_idempotency_key(
+    idempotency_key: Annotated[
+        str,
+        Header(alias="Idempotency-Key", min_length=1, max_length=255),
+    ],
+) -> str:
+    cleaned = idempotency_key.strip()
+    if not cleaned or any(ord(ch) < 32 or ord(ch) == 127 for ch in idempotency_key):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid or blank Idempotency-Key header",
+        )
+    return cleaned
+
+
+def get_llm_provider_factory(
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> Callable[[], BaseLLMProvider]:
+    def factory() -> BaseLLMProvider:
+        return get_llm_provider(settings)
+
+    return factory
+
+
+def get_s3_audit_service_factory(
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> Callable[[], S3AuditService]:
+    def factory() -> S3AuditService:
+        return get_s3_audit_service(settings)
+
+    return factory
+
+
+def get_alert_provider_factory(
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> Callable[[], BaseAlertProvider]:
+    def factory() -> BaseAlertProvider:
+        return get_alert_provider(settings)
+
+    return factory
