@@ -4,7 +4,7 @@ import uuid
 from datetime import UTC, datetime
 
 from app.config import Settings
-from app.services.s3_service import S3AuditService, create_s3_client
+from app.services.s3_service import S3AuditService, build_partition_prefix, create_s3_client
 
 
 def _build_minio_settings(bucket_name: str | None = None) -> Settings:
@@ -36,7 +36,7 @@ async def test_upload_and_retrieve_audit_payload_against_real_minio() -> None:
     }
 
     key = await service.upload_audit_payload(ticket_id, payload, timestamp=timestamp)
-    assert key == f"audit/2026/12/27/{ticket_id}.json"
+    assert key == f"{build_partition_prefix(ticket_id)}/audit/2026/12/27/{ticket_id}.json"
 
     try:
         stored_payload = await service.get_audit_payload(key)

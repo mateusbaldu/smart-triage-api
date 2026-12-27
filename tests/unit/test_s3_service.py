@@ -16,34 +16,47 @@ from app.services.s3_service import (
     DEFAULT_S3_READ_TIMEOUT_SECONDS,
     S3AuditService,
     build_audit_key,
+    build_partition_prefix,
     create_s3_client,
     get_s3_audit_service,
     serialize_audit_payload,
 )
 
 
+def test_build_partition_prefix_is_deterministic_four_char_hex() -> None:
+    first = build_partition_prefix("ticket-alpha")
+    second = build_partition_prefix("ticket-alpha")
+    other = build_partition_prefix("ticket-beta")
+
+    assert re.fullmatch(r"[0-9a-f]{4}", first)
+    assert first == second
+    assert first != other
+
+
 def test_build_audit_key_converts_aware_timestamp_to_utc() -> None:
     ticket_id = uuid4()
     local_tz = timezone(timedelta(hours=-3))
     timestamp = datetime(2026, 12, 31, 22, 30, 0, tzinfo=local_tz)
+    expected_prefix = build_partition_prefix(ticket_id)
 
     key = build_audit_key(ticket_id, timestamp=timestamp)
 
-    assert key == f"audit/2027/01/01/{ticket_id}.json"
+    assert key == f"{expected_prefix}/audit/2027/01/01/{ticket_id}.json"
 
 
 def test_build_audit_key_treats_naive_timestamp_as_utc() -> None:
     timestamp = datetime(2026, 11, 21, 14, 0, 0)
+    expected_prefix = build_partition_prefix("ticket-123")
 
     key = build_audit_key("ticket-123", timestamp=timestamp)
 
-    assert key == "audit/2026/11/21/ticket-123.json"
+    assert key == f"{expected_prefix}/audit/2026/11/21/ticket-123.json"
 
 
 def test_build_audit_key_defaults_to_current_utc_date() -> None:
     key = build_audit_key("ticket-now")
 
-    assert re.fullmatch(r"audit/\d{4}/\d{2}/\d{2}/ticket-now\.json", key)
+    assert re.fullmatch(r"[0-9a-f]{4}/audit/\d{4}/\d{2}/\d{2}/ticket-now\.json", key)
 
 
 def test_serialize_audit_payload_handles_utf8_uuid_datetime_and_sorts_keys() -> None:
@@ -122,14 +135,15 @@ async def test_upload_audit_payload_returns_key_and_writes_json_object() -> None
     service = S3AuditService(bucket_name="smart-triage-audit", client=mock_client)
     timestamp = datetime(2026, 12, 27, 12, 0, 0, tzinfo=UTC)
     payload = {"ticket_id": "t-1", "message": "Falha crítica no faturamento"}
+    expected_key = f"{build_partition_prefix('t-1')}/audit/2026/12/27/t-1.json"
 
     key = await service.upload_audit_payload("t-1", payload, timestamp=timestamp)
 
     assert service.bucket_name == "smart-triage-audit"
-    assert key == "audit/2026/12/27/t-1.json"
+    assert key == expected_key
     mock_client.put_object.assert_called_once_with(
         Bucket="smart-triage-audit",
-        Key="audit/2026/12/27/t-1.json",
+        Key=expected_key,
         Body=serialize_audit_payload(payload),
         ContentType="application/json; charset=utf-8",
     )

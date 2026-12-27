@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import logging
 from datetime import UTC, datetime
@@ -11,11 +12,18 @@ from botocore.config import Config
 from app.config import Settings, get_settings
 
 AUDIT_KEY_PREFIX = "audit"
+AUDIT_PARTITION_PREFIX_LENGTH = 4
 DEFAULT_S3_CONNECT_TIMEOUT_SECONDS = 3.0
 DEFAULT_S3_READ_TIMEOUT_SECONDS = 3.0
 DEFAULT_S3_MAX_ATTEMPTS = 3
 
 logger = logging.getLogger(__name__)
+
+
+def build_partition_prefix(ticket_id: UUID | str) -> str:
+    return hashlib.sha256(str(ticket_id).encode("utf-8")).hexdigest()[
+        :AUDIT_PARTITION_PREFIX_LENGTH
+    ]
 
 
 def build_audit_key(ticket_id: UUID | str, timestamp: datetime | None = None) -> str:
@@ -26,7 +34,8 @@ def build_audit_key(ticket_id: UUID | str, timestamp: datetime | None = None) ->
     else:
         utc_time = timestamp.astimezone(UTC)
 
-    return f"{AUDIT_KEY_PREFIX}/{utc_time:%Y/%m/%d}/{ticket_id}.json"
+    partition_prefix = build_partition_prefix(ticket_id)
+    return f"{partition_prefix}/{AUDIT_KEY_PREFIX}/{utc_time:%Y/%m/%d}/{ticket_id}.json"
 
 
 def serialize_audit_payload(payload: dict[str, Any]) -> bytes:
